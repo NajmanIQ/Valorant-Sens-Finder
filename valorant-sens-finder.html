@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Valorant Sens Finder</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0f1923; --panel:#1a2733; --red:#ff4655; --txt:#ece8e1; --mut:#8b978f; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font-family:system-ui,Segoe UI,Arial,sans-serif; }
+  #wrap { max-width:1000px; margin:0 auto; padding:20px; }
+  h1 { margin:0 0 4px; letter-spacing:2px; text-transform:uppercase; font-size:22px; }
+  h1 span { color:var(--red); }
+  p.sub { margin:0 0 16px; color:var(--mut); font-size:14px; }
+  .panel { background:var(--panel); border-radius:8px; padding:16px; margin-bottom:14px; }
+  .row { display:flex; gap:14px; flex-wrap:wrap; align-items:end; }
+  label { display:flex; flex-direction:column; font-size:12px; color:var(--mut); gap:4px; }
+  input { background:#0f1923; border:1px solid #2b3b49; color:var(--txt); padding:8px; border-radius:4px; width:130px; font-size:15px; }
+  select { background:#0f1923; border:1px solid #2b3b49; color:var(--txt); padding:8px; border-radius:4px; font-size:14px; }
+  button { background:var(--red); color:#fff; border:0; padding:11px 22px; border-radius:4px; font-weight:700; letter-spacing:1px; cursor:pointer; text-transform:uppercase; }
+  button.sec { background:#2b3b49; }
+  button:disabled { opacity:.4; cursor:default; }
+  canvas { display:block; width:100%; background:#000; border-radius:8px; }
+  #game { aspect-ratio:16/9; cursor:crosshair; }
+  #plot { height:260px; background:#0b1219; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td,th { padding:5px 8px; text-align:right; border-bottom:1px solid #2b3b49; }
+  th:first-child, td:first-child { text-align:left; }
+  .big { font-size:34px; font-weight:800; color:var(--red); }
+  .mut { color:var(--mut); font-size:13px; }
+  #stage { position:relative; }
+  #overlay { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(15,25,35,.82); border-radius:8px; text-align:center; padding:20px; }
+  #overlay.hidden { display:none; }
+  #stage:fullscreen { padding:0; background:#000; border-radius:0; }
+  #stage:fullscreen canvas { width:100vw; height:100vh; aspect-ratio:auto; border-radius:0; }
+  #stage:fullscreen #overlay { border-radius:0; }
+  html, body { overscroll-behavior:none; }
+  #overlay h2 { margin:0 0 8px; }
+  #ovtext { white-space:pre-line; max-width:760px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <h1>Valorant <span>Sens Finder</span></h1>
+  <p class="sub">An aim trainer that tests different sensitivities on you and uses Bayesian optimisation to home in on the one you perform best with. Runs fully offline; it never touches the game.</p>
+
+  <div class="panel">
+    <div class="row">
+      <label>Mouse DPI <input id="dpi" type="number" value="800" min="100" max="32000"></label>
+      <label>Current Valorant sens <input id="cursens" type="number" value="0.4" step="0.01" min="0.01"></label>
+      <label>Trials <input id="ntrials" type="number" value="12" min="6" max="30"></label>
+      <label>Seconds / trial <input id="tsec" type="number" value="30" min="10" max="90"></label>
+      <label>Pixel scale <input id="pscale" type="number" value="1" step="0.05" min="0.1" max="4" title="Counts per browser movement unit. Leave at 1 unless the calibration note below applies."></label>
+      <label>Search from cm/360 <input id="cmlo" type="number" value="15" min="3" max="100"></label>
+      <label>to cm/360 <input id="cmhi" type="number" value="70" min="10" max="200"></label>
+      <label style="flex-direction:row;align-items:center;gap:6px"><input id="xhair" type="checkbox" style="width:auto"> Show crosshair</label>
+      <label>Drill <select id="mode"><option value="flick">Flick (big moves)</option><option value="micro">Micro-adjust (small moves)</option><option value="mixed">Mixed flick + micro</option><option value="track">Tracking (moving target)</option></select></label>
+      <label>Target size <select id="size"><option value="normal">Normal</option><option value="small">Small (hard)</option><option value="large">Large (easy)</option><option value="random">Random sizes</option><option value="auto">Auto-adapt to me</option></select></label>
+      <label>Rounds <input id="rounds" type="number" value="5" min="1" max="20" style="width:70px"></label>
+      <button id="start">1. Find my sens</button>
+      <button id="train" class="sec">2. AI coach training</button>
+      <button id="reset" class="sec">Clear history</button>
+    </div>
+    <p class="mut" style="margin:10px 0 0">Tip: warm up for a few minutes first, use your real mousepad and grip. It tracks how straight your mouse path is, how much you overshoot/correct, time to target and how far off-centre you land, not just hit/miss. The sensitivity of each trial is hidden. Esc pauses.</p>
+  </div>
+
+  <div id="stage" class="panel" style="padding:8px">
+    <canvas id="game" width="1280" height="720"></canvas>
+    <div id="overlay">
+      <h2 id="ovtitle">Ready?</h2>
+      <p id="ovtext" class="mut">Set your DPI above, then press Start session.</p>
+      <button id="ovbtn" style="display:none">Click to begin</button>
+    </div>
+  </div>
+
+  <div class="panel" id="coach" style="display:none">
+    <div class="mut">AI coach: a small neural net that learns how you move</div>
+    <div id="coachtxt" style="margin-top:8px;line-height:1.7;font-size:14px"></div>
+    <div class="row" style="margin-top:12px;align-items:stretch;flex-wrap:nowrap">
+      <canvas id="prog" width="620" height="200" style="width:62%;height:200px;background:#0b1219"></canvas>
+      <canvas id="radar" width="360" height="200" style="width:36%;height:200px;background:#0b1219"></canvas>
+    </div>
+    <div class="mut" style="margin-top:6px">Left: quality per round (red flick · orange micro · yellow mixed · green tracking). Right: your quality by direction.</div>
+  </div>
+
+  <div class="panel" id="results" style="display:none">
+    <div class="row" style="justify-content:space-between">
+      <div>
+        <div class="mut">Best estimate so far</div>
+        <div class="big" id="bestsens">–</div>
+        <div class="mut" id="bestinfo"></div>
+      </div>
+      <div style="text-align:right">
+        <div class="mut" id="progress"></div>
+        <button id="more" class="sec" style="margin-top:8px;display:none">Run 6 more trials</button>
+      </div>
+    </div>
+    <canvas id="plot" width="960" height="260" style="margin-top:14px"></canvas>
+    <table id="tbl" style="margin-top:12px"></table>
+  </div>
+
+  <p class="mut">Calibration note: browsers sometimes scale raw mouse movement on Windows display scaling. Check once: set Pixel scale = 1, run a trial, and compare how far a physical 10 cm swipe turns you versus your Valorant range. If it differs, change Pixel scale (try your Windows scaling, e.g. 1.25 or 1.5).</p>
+</div>
+
+<script>
+"use strict";
+/* ---------- constants ---------- */
+const YAW = 0.07;                  // Valorant degrees per count at sens 1.0
+const HFOV = 103;                  // Valorant horizontal FOV
+const TARGET_R = 1.6;              // target angular radius (deg)
+const CM_CONST = 2.54 * 360 / YAW; // cm/360 = CM_CONST / (sens*dpi)
+const $ = id => document.getElementById(id);
+const cv = $("game"), ctx = cv.getContext("2d");
+
+const sensFromCm = (cm, dpi) => CM_CONST / (cm * dpi);
+const cmFromSens = (s, dpi) => CM_CONST / (s * dpi);
+
+/* ---------- tiny Gaussian-process optimiser (the "small AI") ---------- */
+const GP = {
+  ls: 0.22, noise: 0.18,
+  k(a, b) { const d = (a - b) / this.ls; return Math.exp(-0.5 * d * d); },
+  fit(X, Y) {
+    const n = X.length;
+    const mu = Y.reduce((s, v) => s + v, 0) / n;
+    const sd = Math.sqrt(Y.reduce((s, v) => s + (v - mu) ** 2, 0) / n) || 1;
+    const y = Y.map(v => (v - mu) / sd);
+    const K = X.map((a, i) => X.map((b, j) => this.k(a, b) + (i === j ? this.noise : 0)));
+    const L = chol(K);
+    const alpha = cholSolve(L, y);
+    return { X, L, alpha, mu, sd };
+  },
+  predict(m, x) {
+    const ks = m.X.map(a => this.k(a, x));
+    const mean = ks.reduce((s, v, i) => s + v * m.alpha[i], 0);
+    const v = fwdSolve(m.L, ks);
+    const var_ = Math.max(1e-9, 1 - v.reduce((s, t) => s + t * t, 0));
+    return { mean: mean * m.sd + m.mu, std: Math.sqrt(var_) * m.sd, zmean: mean, zstd: Math.sqrt(var_) };
+  }
+};
+function chol(A) {
+  const n = A.length, L = A.map(() => new Array(n).fill(0));
+  for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) {
+    let s = A[i][j];
+    for (let k = 0; k < j; k++) s -= L[i][k] * L[j][k];
+    L[i][j] = i === j ? Math.sqrt(Math.max(s, 1e-9)) : s / L[j][j];
+  }
+  return L;
+}
+function fwdSolve(L, b) { const n = b.length, y = new Array(n); for (let i = 0; i < n; i++) { let s = b[i]; for (let k = 0; k < i; k++) s -= L[i][k] * y[k]; y[i] = s / L[i][i]; } return y; }
+function cholSolve(L, b) {
+  const n = b.length, y = fwdSolve(L, b), x = new Array(n);
+  for (let i = n - 1; i >= 0; i--) { let s = y[i]; for (let k = i + 1; k < n; k++) s -= L[k][i] * x[k]; x[i] = s / L[i][i]; }
+  return x;
+}
+const erf = x => { const t = 1 / (1 + 0.3275911 * Math.abs(x)); const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x); return x >= 0 ? y : -y; };
+const Phi = z => 0.5 * (1 + erf(z / Math.SQRT2));
+const phi = z => Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI);
+
+/* pick next point in normalised [0,1] log-cm/360 space */
+function nextPoint(trials) {
+  const seeds = [0.5, 0.15, 0.85, 0.32, 0.68];   // spread-out start
+  if (trials.length < 3) return seeds[trials.length];
+  const X = trials.map(t => t.x), Y = trials.map(t => t.score);
+  const m = GP.fit(X, Y);
+  const bestZ = Math.max(...Y.map(v => (v - m.mu) / m.sd));
+  let best = 0.5, bestEI = -1;
+  for (let i = 0; i <= 200; i++) {
+    const x = i / 200, p = GP.predict(m, x);
+    const imp = p.zmean - bestZ - 0.02;
+    const z = imp / p.zstd;
+    const ei = imp * Phi(z) + p.zstd * phi(z);
+    if (ei > bestEI) { bestEI = ei; best = x; }
+  }
+  return best;
+}
+
+/* ---------- sound ---------- */
+let AC = null;
+function beep(freq, dur, type, vol, slide) {
+  try {
+    AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+    if (AC.state === "suspended") AC.resume();
+    const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+    o.type = type || "sine"; o.frequency.setValueAtTime(freq, t);
+    if (slide) o.frequency.exponentialRampToValueAtTime(slide, t + dur);
+    g.gain.setValueAtTime(vol || 0.15, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + dur);
+  } catch {}
+}
+const sndHit = () => { beep(900, 0.07, "triangle", 0.2, 1500); };
+const sndMiss = () => { beep(160, 0.12, "square", 0.08, 90); };
+const sndTick = () => beep(520, 0.08, "sine", 0.12);
+const sndGo = () => beep(880, 0.25, "sine", 0.18, 1320);
+const sndEnd = () => { beep(660, 0.15, "sine", 0.15); setTimeout(() => beep(990, 0.25, "sine", 0.15), 150); };
+
+/* ---------- small neural net: learns YOUR movement quality ---------- */
+const NNH = 10, NIN = 5;
+let NN = null;
+function nnInit() {
+  const r = () => (Math.random() - 0.5) * 0.8;
+  NN = { W1: Array.from({ length: NNH }, () => Array.from({ length: NIN }, r)), b1: new Array(NNH).fill(0), W2: Array.from({ length: NNH }, r), b2: -1, n: 0 };
+}
+try { NN = JSON.parse(localStorage.getItem("vsfnn") || "null"); } catch {}
+if (!NN || !NN.W1 || NN.W1.length !== NNH || NN.W1[0].length !== NIN) nnInit();
+const feat = (a, d, r = 1.6) => [Math.cos(a), Math.sin(a), d / 50, (d / 50) ** 2, r / 3];
+function nnFwd(f) {
+  const h = NN.W1.map((w, i) => Math.tanh(w.reduce((s, v, k) => s + v * f[k], NN.b1[i])));
+  const z = h.reduce((s, v, i) => s + v * NN.W2[i], NN.b2);
+  return { h, y: 1 / (1 + Math.exp(-z)) };
+}
+const nnPredict = (a, d, r) => nnFwd(feat(a, d, r)).y;
+function nnTrain(a, d, r, target, lr = 0.25) {
+  const f = feat(a, d, r);
+  for (let it = 0; it < 3; it++) {
+    const { h, y } = nnFwd(f);
+    const dz = (y - target) * y * (1 - y) * 2;             // MSE through sigmoid
+    for (let i = 0; i < NNH; i++) {
+      const dh = dz * NN.W2[i] * (1 - h[i] * h[i]);
+      NN.W2[i] -= lr * dz * h[i];
+      for (let k = 0; k < NIN; k++) NN.W1[i][k] -= lr * dh * f[k];
+      NN.b1[i] -= lr * dh;
+    }
+    NN.b2 -= lr * dz;
+  }
+  NN.n++;
+}
+let HIST = []; try { HIST = JSON.parse(localStorage.getItem("vsfhist") || "[]"); } catch {}
+let ROUNDS = []; try { ROUNDS = JSON.parse(localStorage.getItem("vsfrounds") || "[]"); } catch {}
+const saveAI = () => { try { localStorage.setItem("vsfnn", JSON.stringify(NN)); localStorage.setItem("vsfhist", JSON.stringify(HIST.slice(-500))); localStorage.setItem("vsfrounds", JSON.stringify(ROUNDS.slice(-120))); } catch {} };
+const SECT = ["right", "up-right", "up", "up-left", "left", "down-left", "down", "down-right"];
+const sector = a => SECT[Math.round(((a + 2 * Math.PI) % (2 * Math.PI)) / (Math.PI / 4)) % 8];
+
+let TONE = null;
+function toneSet(on) {
+  try {
+    AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+    if (!TONE) { const o = AC.createOscillator(), g = AC.createGain(); o.type = "sine"; o.frequency.value = 330; g.gain.value = 0; o.connect(g); g.connect(AC.destination); o.start(); TONE = { o, g }; }
+    TONE.g.gain.setTargetAtTime(on ? 0.05 : 0, AC.currentTime, 0.02);
+  } catch {}
+}
+function toneStop() { try { if (TONE) { TONE.o.stop(); TONE = null; } } catch {} }
+
+/* ---------- session state ---------- */
+let S = null;                       // current session
+const load = () => { try { return JSON.parse(localStorage.getItem("vsf") || "null"); } catch { return null; } };
+const save = () => { try { localStorage.setItem("vsf", JSON.stringify(S)); } catch {} };
+
+function cfg() {
+  const lo = Math.log(+$("cmlo").value), hi = Math.log(+$("cmhi").value);
+  return { dpi: +$("dpi").value, ntr: +$("ntrials").value, sec: +$("tsec").value, ps: +$("pscale").value, lo, hi };
+}
+const xToCm = (x, c) => Math.exp(c.lo + x * (c.hi - c.lo));
+
+/* ---------- game ---------- */
+let G = null, locked = false;
+let TR = null;   // training session
+function newTrial() {
+  let x = 0, cm, sens, c;
+  if (TR) { c = TR.cfg; sens = TR.sens; cm = cmFromSens(sens, c.dpi); }
+  else { c = S.cfg; x = nextPoint(S.trials); cm = xToCm(x, c); sens = sensFromCm(cm, c.dpi); }
+  G = { x, cm, sens, train: !!TR, yaw: 0, pitch: 0, hits: 0, clicks: 0, target: null, phase: "idle", t0: 0, left: c.sec, cd: 0, lastTick: 4, tq: [], last: null, want: false, track: !!TR && TR.mode === "track", trk: { n: 0, on: 0, err: 0, lag: 0 }, lf: 0, on: false };
+  spawn();
+  showOverlay(TR ? `Training round ${TR.rounds + 1} / ${TR.total}` : `Trial ${S.trials.length + 1} / ${S.total}`,
+    (TR && TR.lastMsg ? TR.lastMsg + "\n\n" : "") + (TR && TR.mode === "track" ? "Keep your crosshair on the moving target; a tone plays while you're on it. " : "") + "Click to begin. A 3-second countdown follows.", true);
+}
+const SIZES = { small: 0.9, normal: 1.6, large: 2.6 };
+function pickR() {
+  if (!G.train) return 1.6;
+  const s = $("size").value;
+  if (s === "random") return 0.8 + Math.random() * 1.8;
+  if (s === "auto") return TR.autoR;
+  return SIZES[s] || 1.6;
+}
+function spawnTrack() {
+  const now = performance.now();
+  G.target = { yaw: G.yaw + (Math.random() * 30 - 15), pitch: G.pitch + (Math.random() * 10 - 5), r: pickR(), born: now,
+    vx: (Math.random() < .5 ? -1 : 1) * (18 + Math.random() * 20), vy: (Math.random() - .5) * 8, turn: now + 400 + Math.random() * 800,
+    d0: 1, path: 0, back: 0, prev: 0, tMove: 0, minD: 0, a: 0, dOff: 0, ux: 1, uy: 0, maxOver: 0, maxLat: 0 };
+}
+function stepTrack(dt, now) {
+  const t = G.target;
+  if (now > t.turn) { t.vx = (Math.random() < .8 ? -Math.sign(t.vx) : Math.sign(t.vx)) * (18 + Math.random() * 22); t.vy = (Math.random() - .5) * 10; t.turn = now + 400 + Math.random() * 900; }
+  t.yaw += t.vx * dt; t.pitch += t.vy * dt;
+  if (t.yaw > 40) { t.yaw = 40; t.vx = -Math.abs(t.vx); } if (t.yaw < -40) { t.yaw = -40; t.vx = Math.abs(t.vx); }
+  if (t.pitch > 18) { t.pitch = 18; t.vy = -Math.abs(t.vy); } if (t.pitch < -18) { t.pitch = -18; t.vy = Math.abs(t.vy); }
+  const k = G.trk, cx = (G.yaw - t.yaw) * Math.cos(G.pitch * Math.PI / 180), cy = G.pitch - t.pitch, e = Math.hypot(cx, cy);
+  k.n++; k.err += e; if (e <= t.r) k.on++;
+  k.lag += (cx * t.vx + cy * t.vy) / (Math.hypot(t.vx, t.vy) || 1);   // negative = crosshair is behind the target
+  return e <= t.r;
+}
+function spawn() {
+  if (G.track) return spawnTrack();
+  let mode = G.train ? TR.mode : "flick"; if (mode === "mixed") mode = Math.random() < 0.5 ? "flick" : "micro";
+  const [dmin, dmax] = mode === "micro" ? [2.5, 10] : [10, 45];
+  const mk = () => {
+    const ang = Math.random() * Math.PI * 2, d = dmin + Math.random() * (dmax - dmin);
+    const yaw = clamp(G.yaw + Math.cos(ang) * d, G.yaw - 45, G.yaw + 45), pitch = clamp(G.pitch + Math.sin(ang) * d * 0.5, -25, 25);
+    const dy = yaw - G.yaw, dp = pitch - G.pitch;
+    return { yaw, pitch, a: Math.atan2(dp, dy), d: Math.hypot(dy, dp), r: pickR() };
+  };
+  let c = mk();
+  if (G.train && Math.random() < 0.75) {                 // AI picks the layout/size it predicts you're WORST at
+    let bestP = 2;
+    for (let i = 0; i < 16; i++) { const k = mk(); if (k.d < 1.5) continue; const p = nnPredict(k.a, k.d, k.r); if (p < bestP) { bestP = p; c = k; } }
+  }
+  G.target = { yaw: c.yaw, pitch: c.pitch, r: c.r, born: performance.now() };
+  const tr = G.target; tr.d0 = angDist(tr); tr.path = 0; tr.back = 0; tr.prev = tr.d0; tr.tMove = 0; tr.minD = tr.d0;
+  tr.a = c.a; tr.dOff = c.d; tr.ux = Math.cos(c.a); tr.uy = Math.sin(c.a); tr.maxOver = 0; tr.maxLat = 0;
+}
+function angDist(t) {
+  return Math.hypot((t.yaw - G.yaw) * Math.cos(G.pitch * Math.PI / 180), t.pitch - G.pitch);
+}
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+function onMove(e) {
+  if (!locked || !G || (G.phase !== "run" && G.phase !== "count")) return;
+  const k = (TR ? TR.cfg : S.cfg).ps;
+  if (G.phase === "count") { G.yaw += e.movementX * k * YAW * G.sens; G.pitch = clamp(G.pitch - e.movementY * k * YAW * G.sens, -60, 60); return; }
+  const dyaw = e.movementX * k * YAW * G.sens, dpit = -e.movementY * k * YAW * G.sens;
+  G.yaw += dyaw; G.pitch = clamp(G.pitch + dpit, -60, 60);
+  if (G.track) return;
+  const t = G.target;
+  t.path += Math.hypot(dyaw * Math.cos(G.pitch * Math.PI / 180), dpit);
+  if (!t.tMove && t.path > 0.6) t.tMove = performance.now();
+  const d = angDist(t);
+  if (d > t.prev) t.back += d - t.prev;      // moving away from target = overshoot / bad correction
+  t.prev = d; if (d < t.minD) t.minD = d;
+  const cx = (G.yaw - t.yaw) * Math.cos(G.pitch * Math.PI / 180), cy = G.pitch - t.pitch;
+  const along = cx * t.ux + cy * t.uy, lat = Math.abs(-cx * t.uy + cy * t.ux);
+  if (along > t.maxOver) t.maxOver = along;
+  if (lat > t.maxLat && d < t.d0 * 0.6) t.maxLat = lat;     // sideways wobble near the end of the move
+}
+function onClick() {
+  if (!G) return;
+  if (G.phase === "idle") return beginTrial();
+  if (!locked || G.phase !== "run" || G.track) return;
+  G.clicks++;
+  const t = G.target, now = performance.now();
+  const err = angDist(t);
+  if (err <= t.r) {
+    // movement quality for this target
+    const eff = clamp(t.d0 / Math.max(t.path, t.d0, 0.01), 0, 1);       // 1 = perfectly straight line
+    const backN = t.back / Math.max(t.d0, 1);                           // overshoot/backtrack relative to distance
+    const time = Math.max(0.05, (now - (t.tMove || t.born)) / 1000);    // time from first movement to click
+    const ID = Math.log2(t.dOff / (2 * t.r) + 1);                       // Fitts: harder (far/small) targets get more time
+    const tRef = 0.22 + 0.17 * ID;
+    const react = Math.max(0, ((t.tMove || now) - t.born) / 1000);
+    const q = eff * (1 / (1 + backN)) * (1 / (1 + time / tRef)) * (1 - 0.5 * (err / t.r));
+    G.tq.push({ q, eff, backN, time, err, d0: t.d0 });
+    HIST.push({ a: t.a, d: t.dOff, r: t.r, q, over: t.maxOver, lat: t.maxLat, time, eff, react, sens: G.sens });
+    if (G.train && $("size").value === "auto") TR.autoR = clamp(TR.autoR * (q > 0.55 ? 0.96 : q < 0.3 ? 1.04 : 1), 0.6, 3);
+    nnTrain(t.a, t.dOff, t.r, clamp(q * 2, 0, 1));              // learn: this movement -> how well you did it
+    G.last = { eff, time, err };
+    G.hits++; spawn(); flash = 6; sndHit();
+  } else { flash = -6; sndMiss(); }
+}
+let flash = 0;
+
+function endTrain() {
+  let rec, msg;
+  if (G.track) {
+    const k = G.trk, n = k.n || 1, on = k.on / n, err = k.err / n, lag = k.lag / n, r = G.target.r;
+    rec = { mode: "track", q: (on * 0.7 + 0.3 * clamp(1 - err / (4 * r), 0, 1)) * 100, on: on * 100, err, lag };
+    msg = `on target ${(on * 100).toFixed(0)}% · avg error ${err.toFixed(2)}° · ${lag < -0.15 ? "lagging behind" : lag > 0.15 ? "leading ahead" : "in sync with"} the target`;
+    toneStop();
+  } else {
+    const n = G.tq.length || 1, avg = k => G.tq.reduce((s, v) => s + v[k], 0) / n;
+    const acc = G.clicks ? G.hits / G.clicks : 0;
+    rec = { mode: TR.mode, q: avg("q") * 100, acc: acc * 100, time: avg("time"), over: avg("backN") * 100, hits: G.hits };
+    msg = `${G.hits} hits · accuracy ${(acc * 100).toFixed(0)}% · ${avg("time").toFixed(2)}s/target · straight path ${(avg("eff") * 100).toFixed(0)}%`;
+  }
+  rec.t = Date.now(); rec.sens = G.sens; rec.size = $("size").value; ROUNDS.push(rec);
+  TR.scores.push(rec.q); TR.rounds++; TR.lastMsg = `Round ${TR.rounds} done: quality ${rec.q.toFixed(0)} — ${msg}`;
+  sndEnd(); saveAI(); renderCoach(); G.phase = "done";
+  if (TR.rounds >= TR.total) {
+    document.exitPointerLock(); if (document.fullscreenElement) document.exitFullscreen();
+    showOverlay("Training complete", TR.lastMsg + "\n\nSee the AI coach notes below.", false);
+    TR = null;
+  } else newTrial();
+}
+const sizeWord = r => r < 1.2 ? "small" : r < 2.1 ? "normal-size" : "large";
+function renderCoach() {
+  const el = $("coachtxt"); $("coach").style.display = "";
+  const H = HIST.slice(-300); const out = [];
+  const mean = (a, f) => a.reduce((s, v) => s + f(v), 0) / a.length;
+  const T = ROUNDS.filter(r => r.mode === "track").slice(-5);
+  if (H.length < 12 && !T.length) { el.innerHTML = "Learning your movement… needs a few more targets."; drawProg(); drawRadar(); return; }
+  if (H.length >= 12) {
+    const by = {}; H.forEach(v => (by[sector(v.a)] = by[sector(v.a)] || []).push(v));
+    const secs = Object.entries(by).filter(([, a]) => a.length >= 4).map(([k, a]) => [k, mean(a, v => v.q)]).sort((x, y) => x[1] - y[1]);
+    if (secs.length > 1) out.push(`Weakest direction: <b>${secs[0][0]}</b> (quality ${(secs[0][1] * 100).toFixed(0)} vs best ${secs[secs.length - 1][0]} ${(secs[secs.length - 1][1] * 100).toFixed(0)}). Training serves you more of these.`);
+    let worst = null;
+    for (let i = 0; i < 8; i++) for (const d of [6, 25, 40]) for (const r of [0.9, 1.6, 2.6]) { const p = nnPredict(i * Math.PI / 4, d, r); if (!worst || p < worst.p) worst = { p, i, d, r }; }
+    out.push(`The net predicts your worst setup: <b>${sizeWord(worst.r)}</b> targets, <b>${d3(worst.d)}</b> moves to the <b>${SECT[worst.i]}</b>.`);
+    const ov = mean(H, v => v.over / Math.max(v.d, 1)) * 100, lat = mean(H, v => v.lat), t = mean(H, v => v.time);
+    if (ov > 8) out.push(`You overshoot by about <b>${ov.toFixed(0)}%</b> of the distance. Brake earlier, or try a sensitivity roughly <b>${Math.min(15, Math.round(ov / 2))}% lower</b>.`);
+    else if (ov < 2.5 && t > 0.9) out.push(`Very controlled (overshoot ${ov.toFixed(1)}%) but slow (${t.toFixed(2)}s/target). A sensitivity about <b>5–8% higher</b> may suit you.`);
+    else out.push(`Overshoot is healthy at ${ov.toFixed(1)}% of the distance.`);
+    if (lat > 0.9) out.push(`Sideways wobble near the target averages <b>${lat.toFixed(2)}°</b>. Keep your wrist/arm path straighter.`);
+    const rc = H.filter(v => v.react != null); if (rc.length > 10) { const r0 = mean(rc, v => v.react); if (r0 > 0.32) out.push(`Reaction to first movement averages <b>${r0.toFixed(2)}s</b>. Keep your eyes on the centre and commit to the move as soon as the target appears.`); }
+    const sm = H.filter(v => (v.r || 1.6) < 1.2), lg = H.filter(v => (v.r || 1.6) > 2.0);
+    if (sm.length >= 8 && lg.length >= 8) { const g = (mean(lg, v => v.q) - mean(sm, v => v.q)) * 100; if (g > 12) out.push(`Small targets cost you <b>${g.toFixed(0)} quality points</b> versus large ones. Practise slower, precise endings (micro-adjust drill, small size).`); }
+    if (ROUNDS.filter(r => r.mode !== "track").length >= 4) { const R = ROUNDS.filter(r => r.mode !== "track"), a = R.slice(0, Math.ceil(R.length / 2)), b = R.slice(-Math.ceil(R.length / 2)); const dq = mean(b, v => v.q) - mean(a, v => v.q); out.push(`Trend: ${dq >= 0 ? "+" : ""}${dq.toFixed(1)} quality points from your earlier to later rounds.`); }
+  }
+  if (T.length) {
+    const on = mean(T, v => v.on), lag = mean(T, v => v.lag), er = mean(T, v => v.err);
+    out.push(`Tracking: on target <b>${on.toFixed(0)}%</b>, average error ${er.toFixed(2)}°. ` + (lag < -0.2 ? "You <b>lag behind</b> the target. Anticipate direction changes and lead slightly." : lag > 0.2 ? "You <b>lead ahead</b> of the target. Let it come to you." : "Your timing is in sync with the target."));
+  }
+  if (TR && TR.scores.length) out.push(`Rounds this session: ${TR.scores.map(s => s.toFixed(0)).join(" → ")}`);
+  el.innerHTML = out.map(s => "• " + s).join("<br>");
+  drawProg(); drawRadar();
+}
+function drawProg() {
+  const c = $("prog"), p = c.getContext("2d"), W = c.width, H = c.height, pad = 30, R = ROUNDS.slice(-40);
+  p.clearRect(0, 0, W, H); p.fillStyle = "#8b978f"; p.font = "12px system-ui";
+  if (R.length < 2) { p.fillText("Complete 2+ rounds to see your progress.", pad, H / 2); return; }
+  const X = i => pad + i / (R.length - 1) * (W - pad - 10), Y = v => H - pad - clamp(v, 0, 100) / 100 * (H - pad - 14);
+  p.strokeStyle = "#1c2a37"; for (let v = 0; v <= 100; v += 25) { p.beginPath(); p.moveTo(pad, Y(v)); p.lineTo(W - 10, Y(v)); p.stroke(); p.fillText(v, 4, Y(v) + 4); }
+  p.strokeStyle = "#ece8e1"; p.lineWidth = 1.5; p.beginPath(); R.forEach((r, i) => p[i ? "lineTo" : "moveTo"](X(i), Y(r.q))); p.stroke();
+  const col = { flick: "#ff4655", micro: "#ff9d2e", mixed: "#ffd84a", track: "#3dff9a" };
+  R.forEach((r, i) => { p.fillStyle = col[r.mode] || "#fff"; p.beginPath(); p.arc(X(i), Y(r.q), 4.5, 0, 7); p.fill(); });
+}
+function drawRadar() {
+  const c = $("radar"), p = c.getContext("2d"), W = c.width, H = c.height, cx = W / 2, cy = H / 2 + 4, R = Math.min(W, H) / 2 - 26;
+  p.clearRect(0, 0, W, H); p.font = "12px system-ui"; p.textAlign = "center";
+  const D = HIST.slice(-300), vals = SECT.map((_, i) => { const a = D.filter(v => Math.round(((v.a + 2 * Math.PI) % (2 * Math.PI)) / (Math.PI / 4)) % 8 === i); return a.length >= 2 ? a.reduce((s, v) => s + v.q, 0) / a.length : 0; });
+  const mx = Math.max(...vals, 0.01);
+  p.strokeStyle = "#1c2a37"; [0.5, 1].forEach(k => { p.beginPath(); p.arc(cx, cy, R * k, 0, 7); p.stroke(); });
+  p.fillStyle = "#8b978f";
+  SECT.forEach((s, i) => { const a = i * Math.PI / 4; p.fillText(s, cx + Math.cos(a) * (R + 18), cy - Math.sin(a) * (R + 14) + 4); });
+  p.beginPath(); vals.forEach((v, i) => { const a = i * Math.PI / 4, r = v / mx * R; p[i ? "lineTo" : "moveTo"](cx + Math.cos(a) * r, cy - Math.sin(a) * r); }); p.closePath();
+  p.fillStyle = "rgba(255,70,85,.3)"; p.fill(); p.strokeStyle = "#ff4655"; p.lineWidth = 2; p.stroke();
+}
+const d3 = d => d < 12 ? "micro" : d < 25 ? "short" : d < 36 ? "medium" : "long";
+function endTrial() {
+  if (G.train) return endTrain();
+  const c = S.cfg, secs = c.sec;
+  const acc = G.clicks ? G.hits / G.clicks : 0;
+  const n = G.tq.length || 1, avg = k => G.tq.reduce((s, v) => s + v[k], 0) / n;
+  // score = mean per-target movement quality x targets/sec x mild accuracy factor
+  const quality = G.tq.reduce((s, v) => s + v.q, 0) / n;
+  const score = quality * (G.hits / secs) * Math.sqrt(acc) * 10;
+  S.trials.push({ x: G.x, cm: G.cm, sens: G.sens, hits: G.hits, clicks: G.clicks, acc, score,
+                  eff: avg("eff"), over: avg("backN"), time: avg("time"), err: avg("err") });
+  sndEnd();
+  save();
+  G.phase = "done";
+  renderResults();
+  if (S.trials.length >= S.total) {
+    document.exitPointerLock(); if (document.fullscreenElement) document.exitFullscreen();
+    showOverlay("Session complete", "See your recommended sensitivity below. You can run more trials to refine it.", false);
+    $("more").style.display = "";
+  } else {
+    newTrial();
+  }
+}
+
+/* ---------- drawing ---------- */
+function draw(now) {
+  const W = cv.width, H = cv.height, f = (W / 2) / Math.tan(HFOV / 2 * Math.PI / 180);
+  ctx.fillStyle = "#0b1219"; ctx.fillRect(0, 0, W, H);
+  if (G && G.phase !== "done") {
+    // grid so you can feel the turning
+    ctx.strokeStyle = "#16222d"; ctx.lineWidth = 1;
+    for (let a = -180; a <= 180; a += 10) {
+      const x = W / 2 + f * Math.tan((a - G.yaw) * Math.PI / 180);
+      if (Math.abs(a - G.yaw) < 85) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+    }
+    for (let a = -80; a <= 80; a += 10) {
+      const y = H / 2 - f * Math.tan((a - G.pitch) * Math.PI / 180);
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    }
+    if (G.phase === "run" || G.phase === "count") {
+      const t = G.target, dy = (t.yaw - G.yaw) * Math.PI / 180, dp = (t.pitch - G.pitch) * Math.PI / 180;
+      const tx = W / 2 + f * Math.tan(dy), ty = H / 2 - f * Math.tan(dp) / Math.cos(dy);
+      const r = Math.max(5, f * Math.tan(t.r * Math.PI / 180) / Math.max(0.2, Math.cos(dy)));
+      if (Math.abs(dy) < 1.4) {
+        const g = ctx.createRadialGradient(tx, ty, 1, tx, ty, r);
+        if (G.track && G.on) { g.addColorStop(0, "#9bffc9"); g.addColorStop(1, "#1fbf6d"); } else { g.addColorStop(0, "#ff8b94"); g.addColorStop(1, "#ff4655"); }
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(tx, ty, r, 0, 7); ctx.fill();
+      }
+    }
+    // crosshair
+    if ($("xhair").checked) {
+      ctx.strokeStyle = flash > 0 ? "#3dff9a" : flash < 0 ? "#ffb02e" : "#00ffd0"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(W / 2 - 9, H / 2); ctx.lineTo(W / 2 - 3, H / 2); ctx.moveTo(W / 2 + 3, H / 2); ctx.lineTo(W / 2 + 9, H / 2);
+      ctx.moveTo(W / 2, H / 2 - 9); ctx.lineTo(W / 2, H / 2 - 3); ctx.moveTo(W / 2, H / 2 + 3); ctx.lineTo(W / 2, H / 2 + 9); ctx.stroke();
+    }
+    if (flash) flash += flash > 0 ? -1 : 1;
+    // HUD
+    ctx.fillStyle = "#ece8e1"; ctx.font = "bold 22px system-ui";
+    if (G.phase === "run") {
+      const secs = (TR ? TR.cfg : S.cfg).sec;
+      G.left = Math.max(0, secs - (now - G.t0) / 1000);
+      ctx.fillText(`${G.left.toFixed(1)}s`, 20, 36);
+      if (G.track) {
+        const dt = Math.min(0.05, (now - (G.lf || now)) / 1000); G.lf = now;
+        G.on = stepTrack(dt, now); toneSet(G.on);
+        ctx.fillText(`On target ${(G.trk.on / Math.max(1, G.trk.n) * 100).toFixed(0)}%`, W - 230, 36);
+      } else ctx.fillText(`Hits ${G.hits}`, W - 130, 36);
+      if (G.last) { ctx.font = "16px system-ui"; ctx.fillStyle = "#8b978f";
+        ctx.fillText(`last: path ${(G.last.eff * 100).toFixed(0)}% straight · ${G.last.time.toFixed(2)}s · off ${G.last.err.toFixed(2)}°`, 20, H - 20); }
+      if (G.left <= 0) endTrial();
+    } else if (G.phase === "count") {
+      const left = 3 - (now - G.cd) / 1000;
+      const tk = Math.ceil(left); if (tk < G.lastTick && tk > 0) { G.lastTick = tk; sndTick(); }
+      ctx.font = "bold 90px system-ui"; ctx.textAlign = "center";
+      ctx.fillText(Math.ceil(Math.max(left, 0.01)), W / 2, H / 2 - 80); ctx.textAlign = "left";
+      if (left <= 0) { G.phase = "run"; G.t0 = now; spawn(); sndGo(); }
+    }
+  }
+  requestAnimationFrame(draw);
+}
+
+/* ---------- overlay / locking ---------- */
+function showOverlay(title, text, btn) {
+  $("ovtitle").textContent = title; $("ovtext").textContent = text;
+  $("ovbtn").style.display = btn ? "" : "none";
+  $("overlay").classList.remove("hidden");
+}
+function lock() {
+  try {
+    const p = cv.requestPointerLock({ unadjustedMovement: true });
+    if (p && p.catch) p.catch(() => { try { cv.requestPointerLock(); } catch {} });
+  } catch { try { cv.requestPointerLock(); } catch {} }
+}
+function startCount() {
+  if (!G) return;
+  $("overlay").classList.add("hidden");
+  G.phase = "count"; G.cd = performance.now(); G.lastTick = 4; G.want = false;
+}
+document.addEventListener("pointerlockchange", () => {
+  locked = document.pointerLockElement === cv;
+  if (locked && G && G.phase === "idle" && G.want) startCount();
+  if (!locked && G && (G.phase === "run" || G.phase === "count")) {
+    toneStop(); G.phase = "idle"; G.yaw = G.pitch = 0; G.hits = G.clicks = 0; G.tq = []; G.want = false; G.trk = { n: 0, on: 0, err: 0, lag: 0 }; spawn();
+    showOverlay("Paused", "Trial restarted. Click to begin again.", true);
+  }
+});
+document.addEventListener("pointerlockerror", () => {
+  if (G && G.phase === "idle") showOverlay("Click to capture mouse", "The browser needs one more click to lock your mouse. Click anywhere.", true);
+});
+function beginTrial() {
+  if (!G || G.phase !== "idle") return;
+  G.want = true;
+  if (locked) return startCount();
+  const st = $("stage");
+  const askLock = () => {
+    lock();
+    setTimeout(() => { if (G && G.phase === "idle" && !locked) showOverlay("Click to capture mouse", "Click anywhere once to lock your mouse, then the countdown starts.", true); }, 500);
+  };
+  if (!document.fullscreenElement && st.requestFullscreen) st.requestFullscreen().then(askLock, askLock);
+  else askLock();
+}
+$("overlay").onclick = beginTrial;
+document.addEventListener("fullscreenchange", () => {
+  if (document.fullscreenElement) { cv.width = Math.max(960, screen.width); cv.height = Math.max(540, screen.height); }
+  else { cv.width = 1280; cv.height = 720; }
+});
+/* no page scrolling while a session is on */
+const sessionOn = () => locked || !!document.fullscreenElement;
+window.addEventListener("wheel", e => { if (sessionOn()) e.preventDefault(); }, { passive: false });
+window.addEventListener("keydown", e => { if (sessionOn() && [" ", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(e.key)) e.preventDefault(); });
+window.addEventListener("contextmenu", e => { if (sessionOn()) e.preventDefault(); });
+window.addEventListener("auxclick", e => { if (sessionOn()) e.preventDefault(); });
+cv.addEventListener("mousedown", e => { if (e.button === 1) e.preventDefault(); });
+document.addEventListener("mousemove", onMove);
+cv.addEventListener("mousedown", onClick);
+
+/* ---------- results ---------- */
+function posterior() {
+  const T = S.trials; if (T.length < 3) return null;
+  const m = GP.fit(T.map(t => t.x), T.map(t => t.score));
+  const pts = []; let bi = 0;
+  for (let i = 0; i <= 120; i++) { const p = GP.predict(m, i / 120); pts.push({ x: i / 120, ...p }); if (p.mean > pts[bi].mean) bi = i; }
+  return { pts, best: pts[bi] };
+}
+function renderResults() {
+  $("results").style.display = "";
+  const c = S.cfg, T = S.trials, P = posterior();
+  $("progress").textContent = `Trial ${T.length} of ${S.total}`;
+  if (P) {
+    const cm = xToCm(P.best.x, c), s = sensFromCm(cm, c.dpi);
+    $("bestsens").textContent = s.toFixed(3);
+    $("bestinfo").textContent = `Valorant sensitivity @ ${c.dpi} DPI  ·  ${cm.toFixed(1)} cm/360  ·  eDPI ${(s * c.dpi).toFixed(0)}`;
+    drawPlot(P);
+  } else { $("bestsens").textContent = "…"; $("bestinfo").textContent = "Needs 3 trials for a first estimate."; }
+  $("tbl").innerHTML = "<tr><th>#</th><th>Sens</th><th>cm/360</th><th>Hits</th><th>Straight path</th><th>Overshoot</th><th>Time/target</th><th>Final error</th><th>Score</th></tr>" +
+    T.map((t, i) => `<tr><td>${i + 1}</td><td>${t.sens.toFixed(3)}</td><td>${t.cm.toFixed(1)}</td><td>${t.hits}</td><td>${((t.eff ?? 0) * 100).toFixed(0)}%</td><td>${(t.over ?? 0).toFixed(2)}</td><td>${(t.time ?? 0).toFixed(2)}s</td><td>${(t.err ?? 0).toFixed(2)}°</td><td>${t.score.toFixed(2)}</td></tr>`).join("");
+}
+function drawPlot(P) {
+  const pc = $("plot"), p = pc.getContext("2d"), W = pc.width, H = pc.height, c = S.cfg;
+  p.clearRect(0, 0, W, H);
+  const pad = 40, T = S.trials;
+  const ys = T.map(t => t.score).concat(P.pts.map(q => q.mean + q.std), P.pts.map(q => q.mean - q.std));
+  const lo = Math.min(...ys), hi = Math.max(...ys), pr = (hi - lo) || 1;
+  const X = x => pad + x * (W - 2 * pad), Y = v => H - pad - (v - lo) / pr * (H - 2 * pad);
+  p.fillStyle = "rgba(255,70,85,.18)"; p.beginPath();
+  P.pts.forEach((q, i) => p[i ? "lineTo" : "moveTo"](X(q.x), Y(q.mean + q.std)));
+  for (let i = P.pts.length - 1; i >= 0; i--) p.lineTo(X(P.pts[i].x), Y(P.pts[i].mean - P.pts[i].std));
+  p.fill();
+  p.strokeStyle = "#ff4655"; p.lineWidth = 2.5; p.beginPath();
+  P.pts.forEach((q, i) => p[i ? "lineTo" : "moveTo"](X(q.x), Y(q.mean))); p.stroke();
+  p.fillStyle = "#ece8e1"; T.forEach(t => { p.beginPath(); p.arc(X(t.x), Y(t.score), 4, 0, 7); p.fill(); });
+  p.strokeStyle = "#3dff9a"; p.setLineDash([5, 4]); p.beginPath(); p.moveTo(X(P.best.x), pad / 2); p.lineTo(X(P.best.x), H - pad); p.stroke(); p.setLineDash([]);
+  p.fillStyle = "#8b978f"; p.font = "12px system-ui"; p.textAlign = "center";
+  for (let i = 0; i <= 5; i++) { const x = i / 5; p.fillText(xToCm(x, c).toFixed(0) + " cm", X(x), H - 14); }
+  p.textAlign = "left"; p.fillText("Score (movement quality × speed)  — low sens on the left, high sens on the right (cm/360 axis; larger cm = lower sens)", pad, 16);
+}
+
+/* ---------- buttons ---------- */
+$("start").onclick = () => {
+  const c = cfg();
+  if (!(c.dpi > 0) || !(c.ntr >= 6)) return alert("Check DPI and trial count (min 6).");
+  S = { cfg: c, trials: [], total: c.ntr };
+  $("more").style.display = "none"; save(); renderResults(); newTrial();
+};
+$("train").onclick = () => {
+  const c = cfg();
+  if (!(c.dpi > 0)) return alert("Enter your DPI.");
+  let sens = +$("cursens").value, src = "your current sens";
+  if (S && S.trials && S.trials.length >= 3) { const P = posterior(); if (P) { sens = sensFromCm(xToCm(P.best.x, c), c.dpi); src = "the sens found by step 1"; } }
+  TR = { cfg: c, sens, total: clamp(+$("rounds").value || 5, 1, 20), rounds: 0, scores: [], mode: $("mode").value, autoR: 1.6, lastMsg: "" };
+  $("coach").style.display = ""; $("coachtxt").innerHTML = `Training at sensitivity <b>${sens.toFixed(3)}</b> (${src}). The coach adapts as it learns you.`;
+  newTrial();
+};
+$("more").onclick = () => { S.total = S.trials.length + 6; $("more").style.display = "none"; newTrial(); };
+$("reset").onclick = () => { ["vsf", "vsfnn", "vsfhist", "vsfrounds"].forEach(k => localStorage.removeItem(k)); location.reload(); };
+
+/* restore previous session */
+const prev = load();
+if (prev && prev.trials && prev.trials.length) { S = prev; renderResults(); }
+
+if (HIST.length || ROUNDS.length) renderCoach();
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
